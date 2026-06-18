@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HP Quote Studio</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-30 -20 1064 1052'%3E%3Cpath d='m498 1012h-15l103-284h143q19 0 37-12.5t24-30.5l111-309q15-39-4.5-65.5t-59.5-26.5h-198l-164 457-94 258q-84-20-156-66-71-46-123.5-111t-81.5-146q-30-80-30-170 0-87 28-166 28-78 78-142t118-110 148-68l-96 266-163 442h107l137-376h81l-137 376h107l128-350q14-38-5-65t-59-27h-90l103-286h23q105 0 197 40t160.5 108.5 108.5 160.5 40 197-40 197-108.5 160.5-160.5 108.5-197 40zm305-662h-81l-113 310h81z' fill='%23024ad8'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body { font-family: 'Hanken Grotesk', system-ui, sans-serif; background: #EEF2F5; color: #14222B; -webkit-font-smoothing: antialiased; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #cdd7de; border-radius: 99px; border: 2px solid #EEF2F5; }
+  @keyframes hpspin { to { transform: rotate(360deg); } }
+  @keyframes hpfade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes hppulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }
+  @keyframes hpshimmer { 0% { background-position: -400px 0; } 100% { background-position: 400px 0; } }
+  @keyframes hpbar { from { width: 0; } }
+  @keyframes hpdrift { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+  input { font-family: inherit; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+"use strict";
+
+/* ============================================================
+   HP Quote Studio — vanilla port of the Claude Design component.
+   State + logic ported from the original DCLogic class; rendering
+   is a plain template-string re-render with a per-render handler
+   registry (data-h) and a generic style-hover engine (data-hover).
+   ============================================================ */
+
+// ---- design-time props (originally editor enums) ----
+var PROPS = { aiVisibility: 'Prominent', density: 'Comfortable' };
+
+// ---- state ----
+var state = {
+  view: 'home',
+  processing: false,
+  procStep: 0,
+  procFile: '',
+  extractKey: 'competitor',
+  quoteNo: 'Q-2026-0418',
+  quoteCustomer: 'Northwind Logistics',
+  quoteContact: 'procurement@northwind.com',
+  lines: [],            // {sku, qty, disc}
+  searchOpen: false,
+  searchTab: 'text',    // text | image
+  query: '',
+  results: [],
+  searched: false,
+  imageState: 'idle',   // idle | busy | done
+  chatOpen: false,
+  chatMessages: [],     // {role:'user'|'ai', text, cardSkus?}
+  chatInput: '',
+  chatTyping: false,
+};
+
+var _timers = [];
+var _imgT = null;
+var _chatT = null;
+
+function setState(patch) {
+  var next = (typeof patch === 'function') ? patch(state) : patch;
+  for (var k in next) { if (Object.prototype.hasOwnProperty.call(next, k)) state[k] = next[k]; }
+  render();
+  componentDidUpdate();
+}
+
+// ---- helpers ----
+function money(n) { return '$' + Math.round(n).toLocaleString('en-US'); }
+
+function catalog() {
+  return [
+    { sku:'EB-840G11-7XK', code:'EB', name:'HP EliteBook 840 G11', line:'Laptops', accent:'linear-gradient(135deg,#0096D6,#02527A)', price:1649, specs:'14" · Core Ultra 7 · 16GB · 512GB SSD', tags:'laptop business mainstream thinkpad equivalent 14 core ultra 16gb portable office' },
+    { sku:'EB-1040G11-2NM', code:'EB', name:'HP EliteBook 1040 G11', line:'Laptops', accent:'linear-gradient(135deg,#0096D6,#02527A)', price:2199, specs:'14" · Core Ultra 7 · 32GB · 1TB · LTE', tags:'ultralight lightweight thin premium travel field sales 32gb lte flagship light portable' },
+    { sku:'ZB-FF14G11-9QT', code:'ZB', name:'HP ZBook Firefly 14 G11', line:'Workstations', accent:'linear-gradient(135deg,#16242F,#3a4f5e)', price:2499, specs:'14" · Ultra 7 · RTX A500 · 32GB', tags:'mobile workstation rtx graphics cad engineering design discrete gpu creator render powerful 32gb' },
+    { sku:'ZB-FY16G11-1KD', code:'ZB', name:'HP ZBook Fury 16 G11', line:'Workstations', accent:'linear-gradient(135deg,#16242F,#3a4f5e)', price:4299, specs:'16" · Core i9 · RTX 4000 · 64GB', tags:'powerful workstation rtx 4000 i9 64gb performance cad simulation render big large 16 heavy compute' },
+    { sku:'PB-460G11-5RW', code:'PB', name:'HP ProBook 460 G11', line:'Laptops', accent:'linear-gradient(135deg,#3F86C4,#205a8a)', price:999, specs:'16" · Core 5 · 16GB · 512GB', tags:'value budget affordable cheap mainstream 16 mid range entry essential' },
+    { sku:'EM-800G9-4HP', code:'EM', name:'HP Elite Mini 800 G9', line:'Desktops', accent:'linear-gradient(135deg,#5C6F7C,#2c3e4a)', price:1149, specs:'Mini PC · Core i7 · 16GB · 512GB', tags:'mini desktop compact small office i7 space saving tiny' },
+    { sku:'Z2-MINIG9-8VC', code:'Z2', name:'HP Z2 Mini G9', line:'Workstations', accent:'linear-gradient(135deg,#16242F,#3a4f5e)', price:1899, specs:'Mini WS · i7 · RTX A2000 · 32GB', tags:'mini workstation rtx compact cad design small desktop powerful gpu' },
+    { sku:'ED-800SFF-3LB', code:'ED', name:'HP EliteDesk 800 SFF', line:'Desktops', accent:'linear-gradient(135deg,#5C6F7C,#2c3e4a)', price:999, specs:'SFF · Core i5 · 16GB · 512GB', tags:'desktop small form factor office value sff tower i5 standard' },
+    { sku:'LJ-M611DN-6FK', code:'LJ', name:'HP LaserJet Ent. M611dn', line:'Printers', accent:'linear-gradient(135deg,#0E8C7A,#0a5c50)', price:749, specs:'Mono laser · 65ppm · duplex', tags:'mono printer laser monochrome black white duplex enterprise 65ppm fast workgroup' },
+    { sku:'LJ-M555DN-2GP', code:'LJ', name:'HP Color LaserJet Ent. M555dn', line:'Printers', accent:'linear-gradient(135deg,#0E8C7A,#0a5c50)', price:899, specs:'Color laser · 40ppm · duplex', tags:'color printer laser colour floor workgroup duplex enterprise marketing' },
+    { sku:'TN-89X-BLK', code:'89X', name:'HP 89X High-Yield Black Toner', line:'Supplies', accent:'linear-gradient(135deg,#0E8C7A,#0a5c50)', price:289, specs:'~20,000 pages', tags:'toner supplies consumable cartridge black high yield ink refill' },
+    { sku:'MN-E27G5-7DH', code:'E27', name:'HP E27 G5 27" Monitor', line:'Monitors', accent:'linear-gradient(135deg,#5B49B8,#33277a)', price:279, specs:'27" · FHD · IPS · USB hub', tags:'monitor 27 inch fhd display screen ips standard office' },
+    { sku:'MN-Z27KG3-9XU', code:'Z27', name:'HP Z27k G3 4K USB-C Monitor', line:'Monitors', accent:'linear-gradient(135deg,#5B49B8,#33277a)', price:649, specs:'27" · 4K UHD · USB-C 100W', tags:'monitor 4k uhd 27 usb-c display creator color accurate dock charging premium' },
+    { sku:'DK-TB4G4-1MR', code:'TB4', name:'HP Thunderbolt Dock G4', line:'Accessories', accent:'linear-gradient(135deg,#7A8893,#4a5862)', price:279, specs:'Thunderbolt 4 · 280W', tags:'dock docking station thunderbolt usb-c connectivity desk port replicator' },
+    { sku:'DK-USBCG5-4TZ', code:'USB', name:'HP USB-C Universal Dock G5', line:'Accessories', accent:'linear-gradient(135deg,#7A8893,#4a5862)', price:239, specs:'USB-C · 100W · universal', tags:'dock docking station usb-c universal wd19 connectivity desk port replicator' },
+    { sku:'SV-AC3Y-NBD', code:'3YR', name:'HP 3y Active Care, NBD Onsite', line:'Services', accent:'linear-gradient(135deg,#C8841A,#9a6512)', price:189, specs:'3-year · next-business-day onsite', tags:'service warranty support care premier onsite coverage 3 year protection plan' },
+  ];
+}
+function find(sku) { return catalog().find(function(p){ return p.sku === sku; }); }
+
+function extractSets() {
+  return {
+    competitor: { ext:'PDF', color:'#D64545', name:'acme-competitor-quote.pdf', sub:'cross-referenced 5 vendor SKUs',
+      rows:[
+        { source:'Lenovo ThinkPad T14 Gen 5 — i7 / 16GB / 512GB', srcMeta:' · competitor SKU 21ML', qty:25, sku:'EB-840G11-7XK', conf:94 },
+        { source:'Dell UltraSharp U2724D 27" QHD monitor', srcMeta:' · competitor SKU U2724D', qty:25, sku:'MN-Z27KG3-9XU', conf:79 },
+        { source:'Dell WD19 180W USB-C docking station', srcMeta:' · competitor SKU WD19', qty:25, sku:'DK-USBCG5-4TZ', conf:96 },
+        { source:'3-year Premier Support, next-business-day', srcMeta:'', qty:25, sku:'SV-AC3Y-NBD', conf:88 },
+        { source:'Mono laser printer, 50+ ppm, duplex', srcMeta:'', qty:3, sku:'LJ-M611DN-6FK', conf:90 },
+      ]},
+    bom: { ext:'XLSX', color:'#1A8754', name:'field-sales-rollout-bom.xlsx', sub:'40-seat rollout · 4 line items',
+      rows:[
+        { source:'Ultralight 14" laptop, 32GB, LTE preferred', srcMeta:' · row 2', qty:40, sku:'EB-1040G11-2NM', conf:91 },
+        { source:'Universal USB-C docking station', srcMeta:' · row 3', qty:40, sku:'DK-USBCG5-4TZ', conf:96 },
+        { source:'27" FHD external monitor', srcMeta:' · row 4', qty:40, sku:'MN-E27G5-7DH', conf:93 },
+        { source:'Padded carry sleeve, 14"', srcMeta:' · row 5', qty:40, sku:null, conf:0 },
+      ]},
+    email: { ext:'TXT', color:'#7A8893', name:'rfq-engineering-refresh.txt', sub:'parsed 3 requirements from email',
+      rows:[
+        { source:'~20 laptops for engineering, needs discrete graphics for CAD', srcMeta:'', qty:20, sku:'ZB-FF14G11-9QT', conf:89 },
+        { source:'docking stations for each desk', srcMeta:'', qty:20, sku:'DK-TB4G4-1MR', conf:93 },
+        { source:'a color printer for the engineering floor', srcMeta:'', qty:1, sku:'LJ-M555DN-2GP', conf:90 },
+      ]},
+    photo: { ext:'JPG', color:'#5B49B8', name:'device-on-desk.jpg', sub:'identified 1 device from image',
+      rows:[
+        { source:'Device identified from lid badge + spec label', srcMeta:' · vision match', qty:1, sku:'ZB-FF14G11-9QT', conf:97 },
+        { source:'Detected: external 4K display in frame', srcMeta:' · vision match', qty:1, sku:'MN-Z27KG3-9XU', conf:84 },
+      ]},
+  };
+}
+
+// ---------- processing flow ----------
+function clearTimers() { _timers.forEach(clearTimeout); _timers = []; }
+function startProcessing(key, fileName) {
+  clearTimers();
+  setState({ processing:true, procStep:0, extractKey:key, procFile: fileName || extractSets()[key].name });
+  _timers = [];
+  [700, 1450, 2150, 2850].forEach(function(ms, i){
+    _timers.push(setTimeout(function(){ setState({ procStep: i+1 }); }, ms));
+  });
+  _timers.push(setTimeout(function(){ setState({ processing:false, view:'extract' }); }, 3300));
+}
+function detectKey(name) {
+  var n = (name || '').toLowerCase();
+  if (/\.(jpg|jpeg|png|heic|webp)$/.test(n)) return 'photo';
+  if (/\.(xlsx|xls|csv)$/.test(n)) return 'bom';
+  if (/\.(txt|eml|msg)$/.test(n) || n.includes('email') || n.includes('rfq')) return 'email';
+  return 'competitor';
+}
+
+// ---------- search ----------
+function scoreProducts(query) {
+  var q = (query || '').toLowerCase().trim();
+  if (!q) return [];
+  var stop = ['the','for','and','with','that','need','want','add','please','can','you','some','any','give','show','find','our','have','will'];
+  var toks = q.split(/[^a-z0-9]+/).filter(function(t){ return t.length > 1 && stop.indexOf(t) === -1; });
+  var m = q.match(/\$?(\d{3,4})\b/); var budget = m ? +m[1] : null;
+  return catalog().map(function(p){
+    var hay = (p.name + ' ' + p.line + ' ' + p.specs + ' ' + p.tags).toLowerCase();
+    var score = 0; var hits = [];
+    toks.forEach(function(t){ if (hay.includes(t)) { score += 1; if (p.tags.includes(t) && hits.length < 3 && hits.indexOf(t) === -1) hits.push(t); } });
+    if (budget && p.price <= budget + 50) score += 0.6;
+    return { p:p, score:score, hits:hits };
+  }).filter(function(x){ return x.score > 0; }).sort(function(a,b){ return b.score - a.score; });
+}
+function matchProduct(q) { var r = scoreProducts(q); return r.length ? r[0].p : null; }
+function catFromQuery(q) { q = (q || '').toLowerCase();
+  if (/print/.test(q)) return 'Printers';
+  if (/monitor|display|screen/.test(q)) return 'Monitors';
+  if (/dock/.test(q)) return 'Accessories';
+  if (/workstation|cad|render|gpu|graphics/.test(q)) return 'Workstations';
+  if (/desktop|mini|tower|sff/.test(q)) return 'Desktops';
+  if (/laptop|notebook|elitebook|probook|ultrabook/.test(q)) return 'Laptops';
+  return null;
+}
+function runSearch(q) {
+  var query = (q || '').trim();
+  if (!query) { setState({ results:[], searched:true, query: q || '' }); return; }
+  var scored = scoreProducts(query).filter(function(x){ return x.p.line !== 'Supplies' && x.p.line !== 'Services'; }).slice(0, 5);
+  var max = scored.length ? scored[0].score : 1;
+  var results = scored.map(function(x, i){
+    var pct = Math.min(98, Math.round(72 + (x.score/max)*26 - i*3));
+    var reason = x.hits.length
+      ? 'Strong match on ' + x.hits.join(', ') + ' — ' + x.p.specs.split('·').slice(0,2).join('·').trim() + '.'
+      : 'Closest catalog fit for your description; ' + x.p.line.toLowerCase() + ' line.';
+    return toResult(x.p, pct + '%', reason);
+  });
+  setState({ results:results, searched:true, query:q });
+}
+function toResult(p, match, reason) {
+  return { sku:p.sku, code:p.code, name:p.name, accent:p.accent, specs:p.specs, price:money(p.price), match:match, reason:reason,
+    add:function(){ addToQuote(p.sku); } };
+}
+function runImageSearch() {
+  setState({ imageState:'busy' });
+  _imgT = setTimeout(function(){ setState({ imageState:'done' }); }, 1700);
+}
+
+// ---------- quote ops ----------
+function addToQuote(sku) {
+  setState(function(s){
+    var ex = s.lines.find(function(l){ return l.sku === sku; });
+    if (ex) return { lines: s.lines.map(function(l){ return l.sku === sku ? Object.assign({}, l, { qty: l.qty + 1 }) : l; }) };
+    return { lines: s.lines.concat([{ sku:sku, qty:1, disc:0 }]) };
+  });
+}
+function changeQty(sku, d) { setState(function(s){ return { lines: s.lines.map(function(l){ return l.sku === sku ? Object.assign({}, l, { qty: Math.max(1, l.qty + d) }) : l; }) }; }); }
+function changeDisc(sku, d) { setState(function(s){ return { lines: s.lines.map(function(l){ return l.sku === sku ? Object.assign({}, l, { disc: Math.min(40, Math.max(0, l.disc + d)) }) : l; }) }; }); }
+function removeLine(sku) { setState(function(s){ return { lines: s.lines.filter(function(l){ return l.sku !== sku; }) }; }); }
+function addQty(sku, qty) { var n = Math.max(1, qty || 1); setState(function(s){ var ex = s.lines.find(function(l){ return l.sku === sku; }); if (ex) return { lines: s.lines.map(function(l){ return l.sku === sku ? Object.assign({}, l, { qty: l.qty + n }) : l; }) }; return { lines: s.lines.concat([{ sku:sku, qty:n, disc:0 }]) }; }); }
+function quoteTotalFmt() { var net = 0; state.lines.forEach(function(l){ var p = find(l.sku); if (p) net += p.price * l.qty * (1 - l.disc/100); }); return money(net); }
+function marginFmt() { var net = 0, cost = 0; state.lines.forEach(function(l){ var p = find(l.sku); if (p) { net += p.price * l.qty * (1 - l.disc/100); cost += p.price * 0.80 * l.qty; } }); return (net > 0 ? Math.round((net - cost)/net*100) : 0) + '%'; }
+
+// ---------- chat ----------
+function openChat() {
+  setState(function(s){
+    return { chatOpen:true, chatMessages: s.chatMessages.length ? s.chatMessages : [{ role:'ai', text:"Hi Dana — I'm your HP Quote assistant. I can find products, add them to this quote, suggest cheaper alternatives, or explain your deal margin." }] };
+  });
+}
+function closeChat() { setState({ chatOpen:false }); }
+function sendChat() { sendText(state.chatInput); }
+function sendText(text) {
+  var t = (text || '').trim(); if (!t) return; clearTimeout(_chatT);
+  setState(function(s){ return { chatMessages: s.chatMessages.concat([{ role:'user', text:t }]), chatInput:'', chatTyping:true }; });
+  _chatT = setTimeout(function(){
+    var reply = getChatReply(t);
+    setState(function(s){ return { chatMessages: s.chatMessages.concat([{ role:'ai', text:reply.text, cardSkus:reply.cardSkus || [] }]), chatTyping:false }; });
+  }, 850);
+}
+function getChatReply(text) {
+  var q = (text || '').toLowerCase();
+  var numMatch = q.match(/\b(\d{1,4})\b/);
+  var qty = numMatch ? Math.min(999, parseInt(numMatch[1], 10)) : null;
+  if (/\b(add|include|put|attach|throw in)\b/.test(q)) {
+    var p = matchProduct(q);
+    if (p) { var n = qty || 1; addQty(p.sku, n); return { text:'Done — added ' + n + ' × ' + p.name + ' (' + money(p.price) + ' ea) to ' + state.quoteNo + '. Running total is ' + quoteTotalFmt() + '.', cardSkus:[p.sku], cardQty:n }; }
+    return { text:'I couldn’t tell which product to add. Name it and I’ll pull the SKU — e.g. “add 25 EliteBook 840” or “add a Thunderbolt dock”.', cardSkus:[] };
+  }
+  if (/\b(margin|discount|profit|approval|markup)\b/.test(q)) {
+    return { text:'Your current deal margin is ' + marginFmt() + '. Each extra 5% discount trims roughly 4 points of margin. To lift it: shift volume to higher-margin lines (ProBook, EliteDesk), attach HP Care services, or ease discount on your largest line.', cardSkus:[] };
+  }
+  if (/\b(cheap|cheaper|budget|affordable|alternative|instead|lower cost|less expensive|save money)\b/.test(q)) {
+    var cat = catFromQuery(q);
+    var pool = catalog().filter(function(pp){ return pp.line !== 'Supplies' && pp.line !== 'Services'; });
+    if (cat) pool = pool.filter(function(pp){ return pp.line === cat; });
+    pool = pool.sort(function(a,b){ return a.price - b.price; }).slice(0, 2);
+    var label = cat ? cat.toLowerCase().replace(/s$/, '') : 'option';
+    if (pool.length) return { text:'For a more budget-friendly ' + label + ', these give the best value per dollar:', cardSkus:pool.map(function(pp){ return pp.sku; }) };
+  }
+  var matches = scoreProducts(q).filter(function(x){ return x.p.line !== 'Supplies'; });
+  if (matches.length) return { text:'Here are the closest HP matches' + (qty ? ' — say the word and I’ll add ' + qty + ' of whichever fits' : '') + ':', cardSkus:matches.slice(0, 3).map(function(x){ return x.p.sku; }), cardQty: qty || 1 };
+  return { text:'I can search the catalog, add products to your quote, suggest cheaper alternatives, or explain your margin. What would you like to do?', cardSkus:[] };
+}
+function componentDidUpdate() { var el = document.getElementById('hp-chat-msgs'); if (el) el.scrollTop = el.scrollHeight; }
+
+function acceptExtraction() {
+  var set = extractSets()[state.extractKey];
+  var lines = set.rows.filter(function(r){ return r.sku; }).map(function(r){ return { sku:r.sku, qty:r.qty, disc: r.conf >= 90 ? 12 : 8 }; });
+  var merged = [];
+  lines.forEach(function(l){ var e = merged.find(function(m){ return m.sku === l.sku; }); if (e) e.qty += l.qty; else merged.push(Object.assign({}, l)); });
+  setState({ lines:merged, view:'quote', searchOpen:false });
+}
+
+function density() { return PROPS.density === 'Compact' ? '10px' : '15px'; }
+function aiProminent() { return PROPS.aiVisibility === 'Prominent'; }
+
+// ---------- derived values + handlers (ported from renderVals) ----------
+function computeVals() {
+  var S = state;
+  var aiP = aiProminent();
+
+  // ---- home ----
+  var sampleDefs = [
+    { key:'competitor', ext:'PDF', name:'competitor-quote.pdf', color:'#D64545' },
+    { key:'bom', ext:'XLSX', name:'sales-rollout.xlsx', color:'#1A8754' },
+    { key:'photo', ext:'JPG', name:'device-photo.jpg', color:'#5B49B8' },
+    { key:'email', ext:'TXT', name:'rfq-email.txt', color:'#7A8893' },
+  ];
+  var samples = sampleDefs.map(function(s){
+    return Object.assign({}, s, { pick: function(e){ if (e && e.stopPropagation) e.stopPropagation(); startProcessing(s.key, s.name); } });
+  });
+
+  var recentDefs = [
+    { no:'Q-2026-0411', customer:'Meridian Health', status:'Sent', value:'$148,200', updated:'2h ago', stBg:'#E7F0FB', stFg:'#1E5FB0' },
+    { no:'Q-2026-0409', customer:'Atlas Manufacturing', status:'Approved', value:'$92,640', updated:'Yesterday', stBg:'#E5F5EE', stFg:'#138A5E' },
+    { no:'Q-2026-0404', customer:'Coastline Media', status:'Draft', value:'$31,980', updated:'2 days ago', stBg:'#FFF2DC', stFg:'#A9700E' },
+    { no:'Q-2026-0398', customer:'Vertex Energy', status:'Won', value:'$214,500', updated:'4 days ago', stBg:'#EFEAFB', stFg:'#5B49B8' },
+  ];
+  var recents = recentDefs.map(function(q){
+    return Object.assign({}, q, { open: function(){ setState({ view:'quote', quoteNo:q.no, quoteCustomer:q.customer, lines:[{sku:'EB-840G11-7XK',qty:25,disc:12},{sku:'MN-Z27KG3-9XU',qty:25,disc:10},{sku:'DK-USBCG5-4TZ',qty:25,disc:8}] }); } });
+  });
+
+  // ---- extract ----
+  var set = extractSets()[S.extractKey];
+  var estValue = 0, matched = 0, review = 0;
+  var extractLines = set.rows.map(function(r){
+    var p = r.sku ? find(r.sku) : null;
+    var ext = p ? p.price * r.qty : 0; estValue += ext;
+    var isMatch = !!p; if (isMatch) matched++; if (isMatch && r.conf < 85) review++;
+    var confColor = r.conf >= 90 ? '#138A5E' : r.conf >= 80 ? '#C8841A' : '#D64545';
+    return {
+      source:r.source, srcMeta:r.srcMeta || '', qty:r.qty,
+      matched:isMatch, unmatched:!isMatch,
+      name:p ? p.name : '', sku:p ? p.sku : '', code:p ? p.code : '', accent:p ? p.accent : '#ccc',
+      conf:r.conf, confLabel:r.conf ? r.conf + '%' : '—', confWidth:(r.conf || 0) + '%', confColor:confColor,
+      ext:p ? money(ext) : '—',
+      rowBg: (isMatch && r.conf < 85) ? '#FFFBF3' : '#fff',
+    };
+  });
+  var stat = { found:set.rows.length, matched:matched, review:review, value:money(estValue) };
+
+  // ---- quote ----
+  var lines = S.lines.map(function(l){
+    var p = find(l.sku); if (!p) return null;
+    var net = p.price * (1 - l.disc/100);
+    var ext = net * l.qty;
+    return { sku:l.sku, code:p.code, accent:p.accent, name:p.name, specs:p.specs,
+      qty:l.qty, list:money(p.price),
+      discLabel: l.disc > 0 ? ('-' + l.disc + '%') : '—', discColor: l.disc > 0 ? '#138A5E' : '#9aa9b3',
+      ext:money(ext),
+      inc:function(){ changeQty(l.sku, 1); }, dec:function(){ changeQty(l.sku, -1); },
+      discUp:function(){ changeDisc(l.sku, 5); }, discDown:function(){ changeDisc(l.sku, -5); },
+      remove:function(){ removeLine(l.sku); },
+    };
+  }).filter(Boolean);
+
+  var sumList = 0, sumNet = 0, sumServices = 0, sumCost = 0;
+  S.lines.forEach(function(l){ var p = find(l.sku); if (!p) return; var gross = p.price * l.qty; var net = gross * (1 - l.disc/100);
+    sumList += gross; sumNet += net; if (p.line === 'Services') sumServices += net; sumCost += p.price * 0.80 * l.qty; });
+  var sumDisc = sumNet - sumList; // negative
+  var marginPctNum = sumNet > 0 ? Math.round((sumNet - sumCost)/sumNet*100) : 0;
+  var marginColor = marginPctNum >= 18 ? '#138A5E' : marginPctNum >= 10 ? '#C8841A' : '#D64545';
+  var marginNote = marginPctNum >= 18 ? 'Healthy margin — within target band' : marginPctNum >= 10 ? 'Thin — discounting near approval threshold' : 'Below floor — requires manager approval';
+
+  // ---- search ----
+  var chipDefs = ['lightweight laptop for field sales', 'rugged workstation for CAD', 'color printer under $1000', '4K USB-C monitor'];
+  var chips = chipDefs.map(function(c){ return { label:c, run:function(){ runSearch(c); } }; });
+  var imgMatchP = find('ZB-FF14G11-9QT');
+  var imgSuggestSkus = ['DK-TB4G4-1MR', 'MN-Z27KG3-9XU'];
+
+  // ---- chat ----
+  var chatMessages = S.chatMessages.map(function(m){
+    return {
+      isUser:m.role === 'user', isAI:m.role === 'ai', text:m.text,
+      hasCards:!!(m.cardSkus && m.cardSkus.length),
+      cards:(m.cardSkus || []).map(function(sku){ var p = find(sku); var addN = m.cardQty || 1; return { code:p.code, name:p.name, accent:p.accent, price:money(p.price), specs:p.specs, addLabel: addN > 1 ? ('Add ' + addN) : 'Add', add:function(){ addQty(sku, addN); } }; }),
+    };
+  });
+  var chatChips = ['Add 25 EliteBook 840s', 'Lightweight laptop for travel', 'Cheaper monitor option', 'What boosts my margin?'].map(function(c){ return { label:c, run:function(){ sendText(c); } }; });
+
+  return {
+    topTitle: S.view === 'home' ? 'Quotes' : S.view === 'extract' ? 'Extract & match' : 'Quote builder',
+    topSub: S.view === 'home' ? 'HP Partner Portal' : S.view === 'quote' ? S.quoteNo : '',
+    goHome: function(){ clearTimers(); setState({ view:'home', searchOpen:false }); },
+    startBlank: function(){ setState({ view:'quote', quoteNo:'Q-2026-0418', quoteCustomer:'New customer', quoteContact:'—', lines:[] }); },
+
+    isHome: S.view === 'home', isExtract: S.view === 'extract', isQuote: S.view === 'quote',
+    greeting: 'Good afternoon, Dana', samples:samples, recents:recents,
+
+    onDragOver: function(e){ e.preventDefault(); var el = document.getElementById('hp-drop'); if (el){ el.style.borderColor='#0096D6'; el.style.background='#EAF6FC'; el.style.boxShadow='0 10px 30px rgba(0,150,214,.18)'; } },
+    onDragLeave: function(e){ var el = document.getElementById('hp-drop'); if (el){ el.style.borderColor='#B6C6D0'; el.style.background=''; el.style.boxShadow=''; } },
+    onDrop: function(e){ e.preventDefault(); var el = document.getElementById('hp-drop'); if (el){ el.style.borderColor='#B6C6D0'; el.style.background=''; el.style.boxShadow=''; }
+      var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; var name = f ? f.name : 'dropped-file.pdf'; startProcessing(detectKey(name), name); },
+    triggerSample: function(){ startProcessing('competitor', 'competitor-quote.pdf'); },
+
+    processing: S.processing, procFile: S.procFile,
+    procSteps: ['Reading file', 'Extracting line items', 'Matching to HP catalog', 'Scoring confidence'].map(function(label, i){
+      var done = S.procStep > i, active = S.procStep === i;
+      return { label:label, done:done, active:active, bg: done ? '#138A5E' : active ? '#0096D6' : '#D7E0E6', fg: done || active ? '#16242F' : '#9aa9b3' };
+    }),
+
+    extFileName:set.name, extFileExt:set.ext, extFileColor:set.color, extSubtitle:set.sub,
+    extractLines:extractLines, stat:stat, aiProminent:aiP, aiSubtle:!aiP,
+    acceptExtraction: function(){ acceptExtraction(); },
+
+    quoteNo:S.quoteNo, quoteCustomer:S.quoteCustomer, quoteContact:S.quoteContact,
+    lines:lines, hasLines:lines.length > 0, noLines:lines.length === 0, rowPad:density(),
+    sumList:money(sumList), sumDisc:(sumDisc < 0 ? '-' : '') + money(Math.abs(sumDisc)), sumServices:money(sumServices),
+    sumTotal:money(sumNet),
+    marginPct:marginPctNum + '%', marginWidth:Math.min(100, marginPctNum*3.5) + '%', marginColor:marginColor, marginNote:marginNote,
+    openSearch: function(){ setState({ searchOpen:true }); },
+
+    searchOpen:S.searchOpen, closeSearch: function(){ setState({ searchOpen:false }); },
+    tabText: function(){ setState({ searchTab:'text' }); }, tabImage: function(){ setState({ searchTab:'image' }); },
+    modeText:S.searchTab === 'text', modeImage:S.searchTab === 'image',
+    tabTextColor:S.searchTab === 'text' ? '#0096D6' : '#8395A1', tabTextBorder:S.searchTab === 'text' ? '#0096D6' : 'transparent',
+    tabImageColor:S.searchTab === 'image' ? '#0096D6' : '#8395A1', tabImageBorder:S.searchTab === 'image' ? '#0096D6' : 'transparent',
+    query:S.query, onQuery: function(e){ state.query = e.target.value; },
+    onQueryKey: function(e){ if (e.key === 'Enter') runSearch(state.query); },
+    chips:chips, results:S.results, hasResults:S.searched && S.results.length > 0, noResults:!S.searched || S.results.length === 0,
+    resultCount:S.results.length,
+
+    imageIdle:S.imageState === 'idle', imageBusy:S.imageState === 'busy', imageDone:S.imageState === 'done',
+    runImage: function(){ runImageSearch(); }, resetImage: function(){ setState({ imageState:'idle' }); },
+    imgConf:'96%',
+    imgMatch:{ code:imgMatchP.code, accent:imgMatchP.accent, name:imgMatchP.name, sku:imgMatchP.sku, add:function(){ addToQuote(imgMatchP.sku); } },
+    imgSuggest:imgSuggestSkus.map(function(sku){ var p = find(sku); return { code:p.code, accent:p.accent, name:p.name, price:money(p.price), add:function(){ addToQuote(sku); } }; }),
+
+    // chat
+    chatOpen:S.chatOpen, chatClosed:!S.chatOpen,
+    openChat: function(){ openChat(); }, closeChat: function(){ closeChat(); },
+    chatMessages:chatMessages, chatTyping:S.chatTyping,
+    chatInput:S.chatInput, onChatInput: function(e){ state.chatInput = e.target.value; },
+    onChatKey: function(e){ if (e.key === 'Enter') sendChat(); },
+    sendChat: function(){ sendChat(); },
+    showChatChips:S.chatMessages.length <= 1, chatChips:chatChips,
+  };
+}
+
+// ============================================================
+//  RENDER
+// ============================================================
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+function render() {
+  var v = computeVals();
+  var H = [];                 // click-handler registry
+  function h(fn){ H.push(fn); return H.length - 1; }
+
+  var html = ''
+  + '<div style="display:flex; height:100vh; width:100%; overflow:hidden; background:#EEF2F5;">'
+
+  // ===== LEFT RAIL =====
+  + '<nav style="width:68px; flex:none; background:#0B2230; display:flex; flex-direction:column; align-items:center; padding:14px 0; gap:6px;">'
+    + '<div data-h="' + h(v.goHome) + '" title="HP" style="width:40px; height:40px; border-radius:50%; background:#0096D6; display:flex; align-items:center; justify-content:center; cursor:pointer; box-shadow:0 4px 14px rgba(0,150,214,.45); margin-bottom:14px;">'
+      + '<svg width="22" height="22" viewBox="-10 0 1014 1012" aria-label="HP">'
+        + '<path d="m498 1012h-15l103-284h143q19 0 37-12.5t24-30.5l111-309q15-39-4.5-65.5t-59.5-26.5h-198l-164 457-94 258q-84-20-156-66-71-46-123.5-111t-81.5-146q-30-80-30-170 0-87 28-166 28-78 78-142t118-110 148-68l-96 266-163 442h107l137-376h81l-137 376h107l128-350q14-38-5-65t-59-27h-90l103-286h23q105 0 197 40t160.5 108.5 108.5 160.5 40 197-40 197-108.5 160.5-160.5 108.5-197 40zm305-662h-81l-113 310h81z" fill="#fff"/>'
+      + '</svg>'
+    + '</div>'
+    + '<div data-h="' + h(v.goHome) + '" title="Quotes" style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; cursor:pointer; color:#cfe6f3; background:rgba(0,150,214,.16);">'
+      + '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9"/><path d="M14 3h7v7"/><path d="M10 14 21 3"/></svg>'
+    + '</div>'
+    + '<div title="Catalog" data-hover="color:#cfe6f3; background:rgba(255,255,255,.06)" style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; cursor:pointer; color:#7d96a4;">'
+      + '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>'
+    + '</div>'
+    + '<div title="Customers" data-hover="color:#cfe6f3; background:rgba(255,255,255,.06)" style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; cursor:pointer; color:#7d96a4;">'
+      + '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>'
+    + '</div>'
+    + '<div title="Analytics" data-hover="color:#cfe6f3; background:rgba(255,255,255,.06)" style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; cursor:pointer; color:#7d96a4;">'
+      + '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>'
+    + '</div>'
+    + '<div style="flex:1;"></div>'
+    + '<div title="Settings" data-hover="color:#cfe6f3" style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; cursor:pointer; color:#7d96a4;">'
+      + '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'
+    + '</div>'
+  + '</nav>'
+
+  // ===== MAIN COLUMN =====
+  + '<div style="flex:1; min-width:0; display:flex; flex-direction:column; height:100vh;">'
+
+    // TOP BAR
+    + '<header style="height:60px; flex:none; background:#fff; border-bottom:1px solid #E2E8ED; display:flex; align-items:center; gap:18px; padding:0 26px;">'
+      + '<div style="display:flex; align-items:baseline; gap:10px;">'
+        + '<span style="font-size:16px; font-weight:700; letter-spacing:-.2px;">' + esc(v.topTitle) + '</span>'
+        + '<span style="font-size:13px; color:#8395A1;">' + esc(v.topSub) + '</span>'
+      + '</div>'
+      + '<div style="flex:1;"></div>'
+      + '<div style="display:flex; align-items:center; gap:8px; background:#F1F5F7; border:1px solid #E2E8ED; border-radius:10px; padding:8px 12px; width:280px; color:#8395A1;">'
+        + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>'
+        + '<span style="font-size:13px;">Search quotes, customers, SKUs…</span>'
+      + '</div>'
+      + '<div style="display:flex; align-items:center; gap:11px; padding-left:6px;">'
+        + '<div style="position:relative;">'
+          + '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5A6B78" stroke-width="1.8"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>'
+          + '<span style="position:absolute; top:-3px; right:-3px; width:8px; height:8px; background:#0096D6; border-radius:50%; border:1.5px solid #fff;"></span>'
+        + '</div>'
+        + '<div style="width:34px; height:34px; border-radius:50%; background:linear-gradient(135deg,#0096D6,#02527A); display:flex; align-items:center; justify-content:center; color:#fff; font-weight:700; font-size:13px;">DK</div>'
+      + '</div>'
+    + '</header>'
+
+    // CONTENT
+    + '<div style="flex:1; min-height:0; overflow-y:auto;">';
+
+  // ===== HOME =====
+  if (v.isHome) {
+    html += ''
+    + '<div style="max-width:1080px; margin:0 auto; padding:38px 40px 60px;">'
+      + '<div style="display:flex; align-items:flex-end; justify-content:space-between; margin-bottom:26px;">'
+        + '<div>'
+          + '<div style="font-size:13px; font-weight:600; color:#0096D6; letter-spacing:.4px; text-transform:uppercase; margin-bottom:6px;">' + esc(v.greeting) + '</div>'
+          + '<h1 style="margin:0; font-size:30px; font-weight:800; letter-spacing:-.8px;">Build a quote in seconds.</h1>'
+          + '<p style="margin:8px 0 0; font-size:15px; color:#5A6B78; max-width:540px;">Drop a competitor quote, a spreadsheet BOM, an RFQ email, or a photo of a device — HP Quote AI extracts the line items and matches them to live HP catalog pricing.</p>'
+        + '</div>'
+        + '<button data-h="' + h(v.startBlank) + '" data-hover="border-color:#0096D6; color:#0096D6" style="flex:none; display:flex; align-items:center; gap:8px; background:#fff; border:1px solid #CFD9E0; color:#16242F; font-family:inherit; font-size:14px; font-weight:600; padding:11px 16px; border-radius:10px; cursor:pointer;">'
+          + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>'
+          + 'Start blank quote'
+        + '</button>'
+      + '</div>'
+
+      // DROPZONE
+      + '<div id="hp-drop" data-drop="1" data-h="' + h(v.triggerSample) + '" style="position:relative; border:2px dashed #B6C6D0; border-radius:20px; background:linear-gradient(180deg,#FBFDFE,#F3F8FB); padding:46px 40px; text-align:center; cursor:pointer; transition:border-color .18s, background .18s, box-shadow .18s;">'
+        + '<div style="width:64px; height:64px; margin:0 auto 16px; border-radius:18px; background:#fff; border:1px solid #E2E8ED; display:flex; align-items:center; justify-content:center; box-shadow:0 8px 22px rgba(11,34,48,.08); animation:hpdrift 4s ease-in-out infinite;">'
+          + '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#0096D6" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>'
+        + '</div>'
+        + '<div style="font-size:19px; font-weight:700; letter-spacing:-.3px;">Drop any file to start a quote</div>'
+        + '<div style="font-size:14px; color:#7d8d99; margin-top:5px;">PDF · XLSX · CSV · TXT · JPG/PNG — or click to try a sample</div>'
+        + '<div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap; margin-top:22px;">'
+        + v.samples.map(function(s){ return ''
+          + '<div data-h="' + h(s.pick) + '" data-hover="border-color:#0096D6; box-shadow:0 4px 12px rgba(0,150,214,.14)" style="display:flex; align-items:center; gap:9px; background:#fff; border:1px solid #E2E8ED; border-radius:10px; padding:9px 13px 9px 10px; cursor:pointer; box-shadow:0 1px 2px rgba(11,34,48,.04);">'
+            + '<span style="width:30px; height:30px; border-radius:8px; display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:700; color:#fff; background:' + s.color + ';">' + esc(s.ext) + '</span>'
+            + '<span style="font-size:13px; font-weight:600; color:#2c3e4a; font-family:\'JetBrains Mono\',monospace;">' + esc(s.name) + '</span>'
+          + '</div>'; }).join('')
+        + '</div>'
+      + '</div>'
+
+      // RECENT QUOTES
+      + '<div style="margin-top:34px;">'
+        + '<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:13px;">'
+          + '<h2 style="margin:0; font-size:15px; font-weight:700; letter-spacing:-.2px;">Recent quotes</h2>'
+          + '<span style="font-size:13px; color:#0096D6; font-weight:600; cursor:pointer;">View all</span>'
+        + '</div>'
+        + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:14px; overflow:hidden;">'
+          + '<div style="display:grid; grid-template-columns:1.4fr 1.4fr 1fr 1fr 0.9fr; padding:11px 20px; background:#F7FAFB; border-bottom:1px solid #E2E8ED; font-size:11px; font-weight:700; color:#8395A1; text-transform:uppercase; letter-spacing:.5px;">'
+            + '<span>Quote</span><span>Customer</span><span>Status</span><span>Value</span><span style="text-align:right;">Updated</span>'
+          + '</div>'
+          + v.recents.map(function(q){ return ''
+            + '<div data-h="' + h(q.open) + '" data-hover="background:#F8FBFC" style="display:grid; grid-template-columns:1.4fr 1.4fr 1fr 1fr 0.9fr; align-items:center; padding:14px 20px; border-bottom:1px solid #EFF3F5; cursor:pointer;">'
+              + '<span style="font-family:\'JetBrains Mono\',monospace; font-size:13px; font-weight:600; color:#02527A;">' + esc(q.no) + '</span>'
+              + '<span style="font-size:14px; font-weight:600;">' + esc(q.customer) + '</span>'
+              + '<span><span style="font-size:12px; font-weight:700; padding:4px 10px; border-radius:99px; background:' + q.stBg + '; color:' + q.stFg + ';">' + esc(q.status) + '</span></span>'
+              + '<span style="font-size:14px; font-weight:600;">' + esc(q.value) + '</span>'
+              + '<span style="text-align:right; font-size:13px; color:#8395A1;">' + esc(q.updated) + '</span>'
+            + '</div>'; }).join('')
+        + '</div>'
+      + '</div>'
+    + '</div>';
+  }
+
+  // ===== EXTRACT =====
+  if (v.isExtract) {
+    html += ''
+    + '<div style="max-width:1180px; margin:0 auto; padding:26px 40px 60px; animation:hpfade .4s ease;">'
+      + '<div data-h="' + h(v.goHome) + '" data-hover="color:#0096D6" style="display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:600; color:#5A6B78; cursor:pointer; margin-bottom:14px;">'
+        + '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg> Back'
+      + '</div>'
+      + '<div style="display:flex; align-items:center; gap:14px; margin-bottom:6px;">'
+        + '<span style="width:42px; height:42px; border-radius:11px; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:#fff; background:' + v.extFileColor + ';">' + esc(v.extFileExt) + '</span>'
+        + '<div>'
+          + '<h1 style="margin:0; font-size:22px; font-weight:800; letter-spacing:-.5px; font-family:\'JetBrains Mono\',monospace;">' + esc(v.extFileName) + '</h1>'
+          + '<div style="display:flex; align-items:center; gap:7px; margin-top:3px;">'
+            + '<span style="width:7px; height:7px; border-radius:50%; background:#0096D6;"></span>'
+            + '<span style="font-size:13px; color:#5A6B78; font-weight:600;">Parsed by HP Quote AI · ' + esc(v.extSubtitle) + '</span>'
+          + '</div>'
+        + '</div>'
+      + '</div>'
+
+      // summary stats
+      + '<div style="display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin:22px 0 18px;">'
+        + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:14px; padding:16px 18px;"><div style="font-size:26px; font-weight:800; letter-spacing:-.6px;">' + esc(v.stat.found) + '</div><div style="font-size:12.5px; color:#8395A1; font-weight:600; margin-top:2px;">Line items detected</div></div>'
+        + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:14px; padding:16px 18px;"><div style="font-size:26px; font-weight:800; letter-spacing:-.6px; color:#138A5E;">' + esc(v.stat.matched) + '</div><div style="font-size:12.5px; color:#8395A1; font-weight:600; margin-top:2px;">Matched to HP catalog</div></div>'
+        + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:14px; padding:16px 18px;"><div style="font-size:26px; font-weight:800; letter-spacing:-.6px; color:#C8841A;">' + esc(v.stat.review) + '</div><div style="font-size:12.5px; color:#8395A1; font-weight:600; margin-top:2px;">Need review</div></div>'
+        + '<div style="background:linear-gradient(135deg,#0096D6,#02527A); border-radius:14px; padding:16px 18px; color:#fff;"><div style="font-size:26px; font-weight:800; letter-spacing:-.6px;">' + esc(v.stat.value) + '</div><div style="font-size:12.5px; color:#cfe9f6; font-weight:600; margin-top:2px;">Estimated quote value</div></div>'
+      + '</div>'
+
+      // extraction table
+      + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:16px; overflow:hidden;">'
+        + '<div style="display:grid; grid-template-columns:1.5fr 32px 1.7fr 0.9fr 0.7fr; padding:12px 20px; background:#F7FAFB; border-bottom:1px solid #E2E8ED; font-size:11px; font-weight:700; color:#8395A1; text-transform:uppercase; letter-spacing:.5px;">'
+          + '<span>Detected in file</span><span></span><span>HP catalog match</span>'
+          + (v.aiProminent ? '<span>Confidence</span>' : '')
+          + (v.aiSubtle ? '<span></span>' : '')
+          + '<span style="text-align:right;">Ext. price</span>'
+        + '</div>'
+        + v.extractLines.map(function(r){ return ''
+          + '<div style="display:grid; grid-template-columns:1.5fr 32px 1.7fr 0.9fr 0.7fr; align-items:center; padding:15px 20px; border-bottom:1px solid #EFF3F5; background:' + r.rowBg + ';">'
+            + '<div style="min-width:0;">'
+              + '<div style="font-size:13.5px; font-weight:600; color:#2c3e4a; line-height:1.35;">' + esc(r.source) + '</div>'
+              + '<div style="font-size:11.5px; color:#9aa9b3; font-family:\'JetBrains Mono\',monospace; margin-top:3px;">qty ' + esc(r.qty) + esc(r.srcMeta) + '</div>'
+            + '</div>'
+            + '<div style="color:#c0ccd4;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg></div>'
+            + '<div style="min-width:0;">'
+              + (r.matched ? ''
+                + '<div style="display:flex; align-items:center; gap:10px;">'
+                  + '<span style="width:34px; height:34px; flex:none; border-radius:8px; display:flex; align-items:center; justify-content:center; font-size:9px; font-weight:700; color:#fff; background:' + r.accent + ';">' + esc(r.code) + '</span>'
+                  + '<div style="min-width:0;">'
+                    + '<div style="font-size:13.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + esc(r.name) + '</div>'
+                    + '<div style="font-size:11.5px; color:#8395A1; font-family:\'JetBrains Mono\',monospace;">' + esc(r.sku) + '</div>'
+                  + '</div>'
+                + '</div>' : '')
+              + (r.unmatched ? ''
+                + '<span style="font-size:13px; font-weight:600; color:#C8841A; display:inline-flex; align-items:center; gap:6px;">'
+                  + '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>'
+                  + 'No catalog match — needs sourcing'
+                + '</span>' : '')
+            + '</div>'
+            + '<div>'
+              + (v.aiProminent ? ''
+                + '<div style="display:flex; align-items:center; gap:8px;">'
+                  + '<div style="flex:1; height:6px; border-radius:99px; background:#EAEFF2; overflow:hidden;"><div style="height:100%; border-radius:99px; width:' + r.confWidth + '; background:' + r.confColor + ';"></div></div>'
+                  + '<span style="font-size:12px; font-weight:700; color:' + r.confColor + '; font-variant-numeric:tabular-nums;">' + esc(r.confLabel) + '</span>'
+                + '</div>' : '')
+            + '</div>'
+            + '<div style="text-align:right; font-size:14px; font-weight:700; font-variant-numeric:tabular-nums;">' + esc(r.ext) + '</div>'
+          + '</div>'; }).join('')
+      + '</div>'
+
+      + '<div style="display:flex; align-items:center; gap:14px; margin-top:22px;">'
+        + '<button data-h="' + h(v.acceptExtraction) + '" data-hover="background:#0079B0" style="display:inline-flex; align-items:center; gap:9px; background:#0096D6; color:#fff; border:none; font-family:inherit; font-size:15px; font-weight:700; padding:13px 22px; border-radius:11px; cursor:pointer; box-shadow:0 6px 18px rgba(0,150,214,.3);">'
+          + 'Build quote from ' + esc(v.stat.matched) + ' items'
+          + '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>'
+        + '</button>'
+        + '<span style="font-size:13px; color:#8395A1;">Unmatched items are flagged for sourcing and won\'t be added.</span>'
+      + '</div>'
+    + '</div>';
+  }
+
+  // ===== QUOTE =====
+  if (v.isQuote) {
+    html += ''
+    + '<div style="display:flex; min-height:100%; animation:hpfade .35s ease;">'
+      + '<div style="flex:1; min-width:0; padding:24px 28px 60px;">'
+        + '<div data-h="' + h(v.goHome) + '" data-hover="color:#0096D6" style="display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:600; color:#5A6B78; cursor:pointer; margin-bottom:14px;">'
+          + '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg> Back to quotes'
+        + '</div>'
+        + '<div style="display:flex; align-items:flex-start; justify-content:space-between; gap:20px; margin-bottom:22px;">'
+          + '<div>'
+            + '<div style="display:flex; align-items:center; gap:11px;">'
+              + '<h1 style="margin:0; font-size:24px; font-weight:800; letter-spacing:-.6px; font-family:\'JetBrains Mono\',monospace;">' + esc(v.quoteNo) + '</h1>'
+              + '<span style="font-size:12px; font-weight:700; padding:4px 11px; border-radius:99px; background:#FFF2DC; color:#A9700E;">Draft</span>'
+            + '</div>'
+            + '<div style="display:flex; align-items:center; gap:8px; margin-top:8px; font-size:14px; color:#5A6B78;">'
+              + '<span style="font-weight:700; color:#16242F;">' + esc(v.quoteCustomer) + '</span>'
+              + '<span style="opacity:.5;">·</span><span>' + esc(v.quoteContact) + '</span>'
+              + '<span style="opacity:.5;">·</span><span>Valid 30 days</span>'
+            + '</div>'
+          + '</div>'
+          + '<button data-h="' + h(v.openSearch) + '" data-hover="background:#0079B0" style="flex:none; display:inline-flex; align-items:center; gap:8px; background:#0096D6; color:#fff; border:none; font-family:inherit; font-size:14px; font-weight:700; padding:11px 17px; border-radius:10px; cursor:pointer; box-shadow:0 5px 16px rgba(0,150,214,.28);">'
+            + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>'
+            + 'Add products'
+          + '</button>'
+        + '</div>'
+
+        // line items
+        + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:16px; overflow:hidden;">'
+          + '<div style="display:grid; grid-template-columns:3fr 1fr 1.1fr 0.9fr 1.1fr 34px; padding:12px 18px; background:#F7FAFB; border-bottom:1px solid #E2E8ED; font-size:11px; font-weight:700; color:#8395A1; text-transform:uppercase; letter-spacing:.5px;">'
+            + '<span>Product</span><span style="text-align:center;">Qty</span><span style="text-align:right;">List</span><span style="text-align:center;">Disc</span><span style="text-align:right;">Ext. net</span><span></span>'
+          + '</div>'
+          + (v.hasLines ? v.lines.map(function(l){ return ''
+            + '<div style="display:grid; grid-template-columns:3fr 1fr 1.1fr 0.9fr 1.1fr 34px; align-items:center; padding:' + v.rowPad + ' 18px; border-bottom:1px solid #EFF3F5;">'
+              + '<div style="display:flex; align-items:center; gap:12px; min-width:0;">'
+                + '<span style="width:42px; height:42px; flex:none; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:700; color:#fff; background:' + l.accent + ';">' + esc(l.code) + '</span>'
+                + '<div style="min-width:0;">'
+                  + '<div style="font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + esc(l.name) + '</div>'
+                  + '<div style="font-size:12px; color:#8395A1;">' + esc(l.specs) + '</div>'
+                  + '<div style="font-size:11.5px; color:#A4B1BA; font-family:\'JetBrains Mono\',monospace; margin-top:1px;">' + esc(l.sku) + '</div>'
+                + '</div>'
+              + '</div>'
+              + '<div style="display:flex; align-items:center; justify-content:center; gap:0;">'
+                + '<button data-h="' + h(l.dec) + '" data-hover="background:#F1F5F7" style="width:26px; height:26px; border:1px solid #DCE4E9; background:#fff; border-radius:7px 0 0 7px; cursor:pointer; color:#5A6B78; font-size:15px; line-height:1; display:flex; align-items:center; justify-content:center;">−</button>'
+                + '<span style="min-width:34px; text-align:center; font-size:14px; font-weight:700; border-top:1px solid #DCE4E9; border-bottom:1px solid #DCE4E9; height:26px; line-height:26px; font-variant-numeric:tabular-nums;">' + esc(l.qty) + '</span>'
+                + '<button data-h="' + h(l.inc) + '" data-hover="background:#F1F5F7" style="width:26px; height:26px; border:1px solid #DCE4E9; background:#fff; border-radius:0 7px 7px 0; cursor:pointer; color:#5A6B78; font-size:15px; line-height:1; display:flex; align-items:center; justify-content:center;">+</button>'
+              + '</div>'
+              + '<div style="text-align:right; font-size:13.5px; color:#5A6B78; font-variant-numeric:tabular-nums;">' + esc(l.list) + '</div>'
+              + '<div style="display:flex; align-items:center; justify-content:center; gap:5px;">'
+                + '<button data-h="' + h(l.discDown) + '" data-hover="background:#E2E8ED" style="width:20px; height:20px; border:none; background:#F1F5F7; border-radius:6px; cursor:pointer; color:#8395A1; font-size:13px; line-height:1; display:flex; align-items:center; justify-content:center;">−</button>'
+                + '<span style="min-width:38px; text-align:center; font-size:13px; font-weight:700; color:' + l.discColor + '; font-variant-numeric:tabular-nums;">' + esc(l.discLabel) + '</span>'
+                + '<button data-h="' + h(l.discUp) + '" data-hover="background:#E2E8ED" style="width:20px; height:20px; border:none; background:#F1F5F7; border-radius:6px; cursor:pointer; color:#8395A1; font-size:13px; line-height:1; display:flex; align-items:center; justify-content:center;">+</button>'
+              + '</div>'
+              + '<div style="text-align:right; font-size:14.5px; font-weight:800; font-variant-numeric:tabular-nums;">' + esc(l.ext) + '</div>'
+              + '<button data-h="' + h(l.remove) + '" data-hover="background:#FDEDED; color:#D64545" style="justify-self:end; width:28px; height:28px; border:none; background:transparent; border-radius:7px; cursor:pointer; color:#B6C2CA; display:flex; align-items:center; justify-content:center;">'
+                + '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>'
+              + '</button>'
+            + '</div>'; }).join('') : '')
+          + (v.noLines ? ''
+            + '<div style="padding:50px 20px; text-align:center;">'
+              + '<div style="font-size:15px; font-weight:700; color:#5A6B78;">No products yet</div>'
+              + '<div style="font-size:13px; color:#9aa9b3; margin-top:4px;">Click “Add products” to search the HP catalog by description or image.</div>'
+            + '</div>' : '')
+          + '<div data-h="' + h(v.openSearch) + '" data-hover="background:#F4FAFD" style="display:flex; align-items:center; gap:9px; padding:14px 18px; cursor:pointer; color:#0096D6; font-weight:700; font-size:13.5px;">'
+            + '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>'
+            + 'Add a line'
+          + '</div>'
+        + '</div>'
+      + '</div>'
+
+      // totals sidebar
+      + '<aside style="width:330px; flex:none; border-left:1px solid #E2E8ED; background:#fff; padding:24px 24px 40px; display:flex; flex-direction:column; gap:20px;">'
+        + '<div>'
+          + '<div style="font-size:12px; font-weight:700; color:#8395A1; text-transform:uppercase; letter-spacing:.5px; margin-bottom:13px;">Quote summary</div>'
+          + '<div style="display:flex; flex-direction:column; gap:11px;">'
+            + '<div style="display:flex; justify-content:space-between; font-size:14px;"><span style="color:#5A6B78;">List subtotal</span><span style="font-weight:600; font-variant-numeric:tabular-nums;">' + esc(v.sumList) + '</span></div>'
+            + '<div style="display:flex; justify-content:space-between; font-size:14px;"><span style="color:#5A6B78;">Volume discount</span><span style="font-weight:600; color:#138A5E; font-variant-numeric:tabular-nums;">' + esc(v.sumDisc) + '</span></div>'
+            + '<div style="display:flex; justify-content:space-between; font-size:14px;"><span style="color:#5A6B78;">HP Care services</span><span style="font-weight:600; font-variant-numeric:tabular-nums;">' + esc(v.sumServices) + '</span></div>'
+            + '<div style="height:1px; background:#EAEFF2; margin:3px 0;"></div>'
+            + '<div style="display:flex; justify-content:space-between; align-items:baseline;"><span style="font-size:15px; font-weight:700;">Total (USD)</span><span style="font-size:22px; font-weight:800; letter-spacing:-.5px; font-variant-numeric:tabular-nums;">' + esc(v.sumTotal) + '</span></div>'
+          + '</div>'
+        + '</div>'
+
+        // margin gauge
+        + '<div style="background:#F7FAFB; border:1px solid #EAEFF2; border-radius:13px; padding:15px 16px;">'
+          + '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:9px;">'
+            + '<span style="font-size:13px; font-weight:700;">Deal margin</span>'
+            + '<span style="font-size:13px; font-weight:800; color:' + v.marginColor + ';">' + esc(v.marginPct) + '</span>'
+          + '</div>'
+          + '<div style="height:8px; border-radius:99px; background:#E6ECEF; overflow:hidden;"><div style="height:100%; border-radius:99px; width:' + v.marginWidth + '; background:' + v.marginColor + ';"></div></div>'
+          + '<div style="display:flex; align-items:center; gap:6px; margin-top:9px; font-size:12px; color:' + v.marginColor + '; font-weight:600;"><span style="width:7px; height:7px; border-radius:50%; background:' + v.marginColor + ';"></span>' + esc(v.marginNote) + '</div>'
+        + '</div>'
+
+        + '<div style="display:flex; flex-direction:column; gap:9px; margin-top:auto;">'
+          + '<button data-hover="background:#0079B0" style="display:flex; align-items:center; justify-content:center; gap:9px; background:#0096D6; color:#fff; border:none; font-family:inherit; font-size:14.5px; font-weight:700; padding:13px; border-radius:11px; cursor:pointer; box-shadow:0 5px 16px rgba(0,150,214,.28);">'
+            + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>'
+            + 'Generate quote PDF'
+          + '</button>'
+          + '<button data-hover="border-color:#0096D6; color:#0096D6" style="display:flex; align-items:center; justify-content:center; gap:9px; background:#fff; color:#16242F; border:1px solid #CFD9E0; font-family:inherit; font-size:14px; font-weight:600; padding:11px; border-radius:11px; cursor:pointer;">Send for approval</button>'
+          + '<button data-hover="color:#5A6B78" style="background:none; border:none; color:#8395A1; font-family:inherit; font-size:13px; font-weight:600; padding:6px; cursor:pointer;">Save draft</button>'
+        + '</div>'
+      + '</aside>'
+    + '</div>';
+  }
+
+  html += '</div></div>'; // /content /main
+
+  // ===== CHAT LAUNCHER =====
+  if (v.chatClosed) {
+    html += ''
+    + '<div data-h="' + h(v.openChat) + '" data-hover="background:#0079B0" style="position:fixed; bottom:24px; right:24px; z-index:45; display:flex; align-items:center; gap:10px; background:#0096D6; color:#fff; padding:13px 19px 13px 15px; border-radius:99px; cursor:pointer; box-shadow:0 10px 28px rgba(0,150,214,.42); font-weight:700; font-size:14px;">'
+      + '<span style="width:26px; height:26px; border-radius:50%; background:rgba(255,255,255,.2); display:flex; align-items:center; justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>'
+      + 'Ask Quote AI'
+    + '</div>';
+  }
+
+  // ===== CHAT PANEL =====
+  if (v.chatOpen) {
+    html += ''
+    + '<div style="position:fixed; bottom:24px; right:24px; width:404px; height:600px; max-height:calc(100vh - 48px); background:#F2F6F8; border-radius:18px; z-index:56; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 60px rgba(8,24,34,.35); animation:hpfade .25s ease;">'
+      // header
+      + '<div style="display:flex; align-items:center; gap:11px; padding:15px 16px; background:linear-gradient(135deg,#0096D6,#02527A); color:#fff;">'
+        + '<span style="width:36px; height:36px; flex:none; border-radius:10px; background:rgba(255,255,255,.18); display:flex; align-items:center; justify-content:center;"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2 3 7l9 5 9-5-9-5zM3 12l9 5 9-5M3 17l9 5 9-5"/></svg></span>'
+        + '<div style="flex:1; min-width:0;">'
+          + '<div style="font-size:14.5px; font-weight:800; letter-spacing:-.2px;">HP Quote Assistant</div>'
+          + '<div style="font-size:11.5px; color:#bfe6f6; display:flex; align-items:center; gap:5px;"><span style="width:6px; height:6px; border-radius:50%; background:#5BE0A0;"></span>Online · grounded in live catalog</div>'
+        + '</div>'
+        + '<button data-h="' + h(v.closeChat) + '" data-hover="background:rgba(255,255,255,.3)" style="width:30px; height:30px; flex:none; border:none; background:rgba(255,255,255,.16); border-radius:8px; cursor:pointer; color:#fff; display:flex; align-items:center; justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>'
+      + '</div>'
+      // messages
+      + '<div id="hp-chat-msgs" style="flex:1; min-height:0; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px;">'
+      + v.chatMessages.map(function(m){
+          if (m.isUser) {
+            return '<div style="align-self:flex-end; max-width:80%; background:#0096D6; color:#fff; padding:10px 14px; border-radius:14px 14px 4px 14px; font-size:13.5px; line-height:1.45; font-weight:500;">' + esc(m.text) + '</div>';
+          }
+          return ''
+          + '<div style="align-self:flex-start; max-width:90%; display:flex; flex-direction:column; gap:9px;">'
+            + '<div style="background:#fff; border:1px solid #E2E8ED; color:#16242F; padding:11px 14px; border-radius:14px 14px 14px 4px; font-size:13.5px; line-height:1.5;">' + esc(m.text) + '</div>'
+            + (m.hasCards ? '<div style="display:flex; flex-direction:column; gap:8px;">'
+              + m.cards.map(function(c){ return ''
+                + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:12px; padding:10px; display:flex; align-items:center; gap:10px;">'
+                  + '<span style="width:38px; height:38px; flex:none; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:9px; font-weight:700; color:#fff; background:' + c.accent + ';">' + esc(c.code) + '</span>'
+                  + '<div style="flex:1; min-width:0;"><div style="font-size:13px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + esc(c.name) + '</div><div style="font-size:11.5px; color:#8395A1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + esc(c.specs) + '</div></div>'
+                  + '<div style="display:flex; flex-direction:column; align-items:flex-end; gap:5px; flex:none;"><span style="font-size:13px; font-weight:800; font-variant-numeric:tabular-nums;">' + esc(c.price) + '</span><button data-h="' + h(c.add) + '" data-hover="background:#0096D6; color:#fff" style="font-size:11.5px; font-weight:700; color:#0096D6; background:#EAF6FC; border:none; padding:4px 11px; border-radius:7px; cursor:pointer;">' + esc(c.addLabel) + '</button></div>'
+                + '</div>'; }).join('')
+              + '</div>' : '')
+          + '</div>';
+        }).join('')
+      + (v.chatTyping ? ''
+        + '<div style="align-self:flex-start; background:#fff; border:1px solid #E2E8ED; padding:13px 16px; border-radius:14px 14px 14px 4px; display:flex; gap:5px;">'
+          + '<span style="width:7px; height:7px; border-radius:50%; background:#9aa9b3; animation:hppulse 1s infinite;"></span>'
+          + '<span style="width:7px; height:7px; border-radius:50%; background:#9aa9b3; animation:hppulse 1s infinite .2s;"></span>'
+          + '<span style="width:7px; height:7px; border-radius:50%; background:#9aa9b3; animation:hppulse 1s infinite .4s;"></span>'
+        + '</div>' : '')
+      + (v.showChatChips ? ''
+        + '<div style="display:flex; flex-wrap:wrap; gap:7px; margin-top:2px;">'
+        + v.chatChips.map(function(c){ return '<span data-h="' + h(c.run) + '" data-hover="background:#EAF6FC" style="font-size:12px; font-weight:600; color:#0079B0; background:#fff; border:1px solid #CDE5F2; border-radius:99px; padding:7px 12px; cursor:pointer;">' + esc(c.label) + '</span>'; }).join('')
+        + '</div>' : '')
+      + '</div>'
+      // input
+      + '<div style="padding:12px 14px; background:#fff; border-top:1px solid #E2E8ED; display:flex; align-items:center; gap:9px;">'
+        + '<input id="hp-chat-input" value="' + esc(v.chatInput) + '" placeholder="Ask for a product, or “add 25 EliteBooks”…" style="flex:1; min-width:0; border:1px solid #D7E0E6; outline:none; font-family:inherit; font-size:13.5px; color:#16242F; background:#F7FAFB; border-radius:10px; padding:11px 13px;" />'
+        + '<button data-h="' + h(v.sendChat) + '" data-hover="background:#0079B0" style="width:40px; height:40px; flex:none; background:#0096D6; border:none; border-radius:10px; cursor:pointer; color:#fff; display:flex; align-items:center; justify-content:center;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg></button>'
+      + '</div>'
+    + '</div>';
+  }
+
+  // ===== PROCESSING OVERLAY =====
+  if (v.processing) {
+    html += ''
+    + '<div style="position:fixed; inset:0; background:rgba(8,24,34,.55); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; z-index:60;">'
+      + '<div style="background:#fff; border-radius:20px; padding:38px 42px; width:430px; box-shadow:0 30px 70px rgba(0,0,0,.35); animation:hpfade .3s ease;">'
+        + '<div style="display:flex; align-items:center; gap:14px; margin-bottom:22px;">'
+          + '<div style="width:46px; height:46px; border-radius:12px; background:linear-gradient(135deg,#0096D6,#02527A); display:flex; align-items:center; justify-content:center;"><div style="width:22px; height:22px; border:2.5px solid rgba(255,255,255,.35); border-top-color:#fff; border-radius:50%; animation:hpspin .8s linear infinite;"></div></div>'
+          + '<div><div style="font-size:16px; font-weight:800; letter-spacing:-.3px;">HP Quote AI is reading your file</div><div style="font-size:13px; color:#8395A1; font-family:\'JetBrains Mono\',monospace;">' + esc(v.procFile) + '</div></div>'
+        + '</div>'
+        + v.procSteps.map(function(p){ return ''
+          + '<div style="display:flex; align-items:center; gap:11px; padding:8px 0;">'
+            + '<span style="width:20px; height:20px; flex:none; border-radius:50%; display:flex; align-items:center; justify-content:center; background:' + p.bg + '; color:#fff;">'
+              + (p.done ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg>' : '')
+              + (p.active ? '<span style="width:7px; height:7px; border-radius:50%; background:#fff; animation:hppulse 1s infinite;"></span>' : '')
+            + '</span>'
+            + '<span style="font-size:14px; font-weight:600; color:' + p.fg + ';">' + esc(p.label) + '</span>'
+          + '</div>'; }).join('')
+      + '</div>'
+    + '</div>';
+  }
+
+  // ===== SEARCH DRAWER =====
+  if (v.searchOpen) {
+    html += ''
+    + '<div data-h="' + h(v.closeSearch) + '" style="position:fixed; inset:0; background:rgba(8,24,34,.4); backdrop-filter:blur(2px); z-index:50;"></div>'
+    + '<div style="position:fixed; top:0; right:0; bottom:0; width:460px; background:#F7FAFB; z-index:51; display:flex; flex-direction:column; box-shadow:-20px 0 50px rgba(0,0,0,.2); animation:hpfade .25s ease;">'
+      + '<div style="padding:20px 22px 0; background:#fff; border-bottom:1px solid #E2E8ED;">'
+        + '<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px;">'
+          + '<h2 style="margin:0; font-size:17px; font-weight:800; letter-spacing:-.3px;">Add products</h2>'
+          + '<button data-h="' + h(v.closeSearch) + '" data-hover="background:#E2E8ED" style="width:30px; height:30px; border:none; background:#F1F5F7; border-radius:8px; cursor:pointer; color:#5A6B78; display:flex; align-items:center; justify-content:center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>'
+        + '</div>'
+        + '<div style="display:flex; gap:4px;">'
+          + '<div data-h="' + h(v.tabText) + '" style="display:flex; align-items:center; gap:7px; padding:10px 14px; font-size:13.5px; font-weight:700; cursor:pointer; border-bottom:2.5px solid ' + v.tabTextBorder + '; color:' + v.tabTextColor + ';"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM21 21l-4.3-4.3"/></svg>Semantic search</div>'
+          + '<div data-h="' + h(v.tabImage) + '" style="display:flex; align-items:center; gap:7px; padding:10px 14px; font-size:13.5px; font-weight:700; cursor:pointer; border-bottom:2.5px solid ' + v.tabImageBorder + '; color:' + v.tabImageColor + ';"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>Image match</div>'
+        + '</div>'
+      + '</div>'
+      + '<div style="flex:1; min-height:0; overflow-y:auto; padding:20px 22px;">';
+
+    // TEXT MODE
+    if (v.modeText) {
+      html += ''
+      + '<div style="display:flex; align-items:center; gap:9px; background:#fff; border:1.5px solid #D7E0E6; border-radius:12px; padding:11px 14px; margin-bottom:8px;">'
+        + '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0096D6" stroke-width="2"><path d="M5 3v4M3 5h4M6 17v4M4 19h4M13 3l2.5 6.5L22 12l-6.5 2.5L13 21l-2.5-6.5L4 12l6.5-2.5z"/></svg>'
+        + '<input id="hp-query" value="' + esc(v.query) + '" placeholder=\'e.g. lightweight 14&quot; laptop, 32GB, for field sales\' style="flex:1; border:none; outline:none; font-family:inherit; font-size:14px; color:#16242F; background:transparent;" />'
+      + '</div>'
+      + '<div style="display:flex; flex-wrap:wrap; gap:7px; margin-bottom:18px;">'
+      + v.chips.map(function(c){ return '<span data-h="' + h(c.run) + '" data-hover="border-color:#0096D6; color:#0096D6" style="font-size:12px; font-weight:600; color:#5A6B78; background:#fff; border:1px solid #E2E8ED; border-radius:99px; padding:6px 12px; cursor:pointer;">' + esc(c.label) + '</span>'; }).join('')
+      + '</div>';
+
+      if (v.hasResults) {
+        html += ''
+        + '<div style="font-size:12px; font-weight:700; color:#8395A1; text-transform:uppercase; letter-spacing:.5px; margin-bottom:11px;">' + esc(v.resultCount) + ' matches · ranked by relevance</div>'
+        + '<div style="display:flex; flex-direction:column; gap:11px;">'
+        + v.results.map(function(p){ return ''
+          + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:13px; padding:14px;">'
+            + '<div style="display:flex; gap:12px;">'
+              + '<span style="width:46px; height:46px; flex:none; border-radius:10px; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; color:#fff; background:' + p.accent + ';">' + esc(p.code) + '</span>'
+              + '<div style="flex:1; min-width:0;">'
+                + '<div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px;"><div style="font-size:14px; font-weight:700; line-height:1.25;">' + esc(p.name) + '</div><span style="flex:none; font-size:11px; font-weight:700; color:#138A5E; background:#E5F5EE; padding:3px 8px; border-radius:99px;">' + esc(p.match) + '</span></div>'
+                + '<div style="font-size:12px; color:#8395A1; margin-top:2px;">' + esc(p.specs) + '</div>'
+              + '</div>'
+            + '</div>'
+            + (v.aiProminent ? '<div style="font-size:12px; color:#5A6B78; margin-top:10px; padding:8px 10px; background:#F4FAFD; border-radius:8px; line-height:1.4;"><span style="font-weight:700; color:#0079B0;">Why:</span> ' + esc(p.reason) + '</div>' : '')
+            + '<div style="display:flex; align-items:center; justify-content:space-between; margin-top:11px;">'
+              + '<span style="font-size:15px; font-weight:800; font-variant-numeric:tabular-nums;">' + esc(p.price) + '</span>'
+              + '<button data-h="' + h(p.add) + '" data-hover="background:#0079B0" style="display:inline-flex; align-items:center; gap:6px; background:#0096D6; color:#fff; border:none; font-family:inherit; font-size:13px; font-weight:700; padding:8px 14px; border-radius:9px; cursor:pointer;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg> Add</button>'
+            + '</div>'
+          + '</div>'; }).join('')
+        + '</div>';
+      }
+      if (v.noResults) {
+        html += ''
+        + '<div style="text-align:center; padding:40px 20px; color:#9aa9b3;">'
+          + '<div style="font-size:14px; font-weight:700; color:#5A6B78;">Describe what you need</div>'
+          + '<div style="font-size:13px; margin-top:4px;">Natural language works — “rugged workstation for CAD”, “color printer under $1000”.</div>'
+        + '</div>';
+      }
+    }
+
+    // IMAGE MODE
+    if (v.modeImage) {
+      if (v.imageIdle) {
+        html += ''
+        + '<div data-h="' + h(v.runImage) + '" data-hover="border-color:#0096D6; background:#F4FAFD" style="border:2px dashed #B6C6D0; border-radius:16px; background:#fff; padding:40px 24px; text-align:center; cursor:pointer;">'
+          + '<div style="width:54px; height:54px; margin:0 auto 14px; border-radius:14px; background:#EFF6FA; display:flex; align-items:center; justify-content:center;"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0096D6" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg></div>'
+          + '<div style="font-size:15px; font-weight:700;">Drop a photo of a device</div>'
+          + '<div style="font-size:13px; color:#8395A1; margin-top:5px;">A laptop lid, a spec label, a printer model badge — we\'ll identify it and match HP equivalents.</div>'
+          + '<div style="display:inline-block; margin-top:16px; font-size:13px; font-weight:700; color:#0096D6; background:#EAF6FC; padding:8px 16px; border-radius:9px;">Try a sample photo</div>'
+        + '</div>';
+      }
+      if (v.imageBusy) {
+        html += ''
+        + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:16px; padding:34px 24px; text-align:center;">'
+          + '<div style="width:44px; height:44px; margin:0 auto 16px; border:3px solid #E2E8ED; border-top-color:#0096D6; border-radius:50%; animation:hpspin .8s linear infinite;"></div>'
+          + '<div style="font-size:14px; font-weight:700;">Analyzing image…</div>'
+          + '<div style="font-size:12.5px; color:#8395A1; font-family:\'JetBrains Mono\',monospace; margin-top:5px;">vision · feature embedding · catalog lookup</div>'
+        + '</div>';
+      }
+      if (v.imageDone) {
+        html += ''
+        + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:14px; overflow:hidden; margin-bottom:18px;">'
+          + '<div style="height:130px; background:linear-gradient(135deg,#cfdce4,#aab9c4); display:flex; align-items:center; justify-content:center; position:relative;">'
+            + '<span style="font-size:13px; font-weight:700; color:#5b6b76; font-family:\'JetBrains Mono\',monospace;">device-photo.jpg</span>'
+            + '<span style="position:absolute; top:10px; right:10px; font-size:11px; font-weight:700; color:#fff; background:rgba(8,24,34,.6); padding:4px 9px; border-radius:99px;">identified</span>'
+          + '</div>'
+          + '<div style="padding:14px;">'
+            + '<div style="font-size:12px; color:#8395A1; font-weight:700; text-transform:uppercase; letter-spacing:.5px;">Best match · ' + esc(v.imgConf) + ' confidence</div>'
+            + '<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:8px;">'
+              + '<div style="display:flex; align-items:center; gap:11px; min-width:0;">'
+                + '<span style="width:42px; height:42px; flex:none; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:10px; font-weight:700; color:#fff; background:' + v.imgMatch.accent + ';">' + esc(v.imgMatch.code) + '</span>'
+                + '<div style="min-width:0;"><div style="font-size:14px; font-weight:700;">' + esc(v.imgMatch.name) + '</div><div style="font-size:12px; color:#8395A1; font-family:\'JetBrains Mono\',monospace;">' + esc(v.imgMatch.sku) + '</div></div>'
+              + '</div>'
+              + '<button data-h="' + h(v.imgMatch.add) + '" data-hover="background:#0079B0" style="flex:none; display:inline-flex; align-items:center; gap:6px; background:#0096D6; color:#fff; border:none; font-family:inherit; font-size:13px; font-weight:700; padding:8px 14px; border-radius:9px; cursor:pointer;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg> Add</button>'
+            + '</div>'
+          + '</div>'
+        + '</div>'
+        + '<div style="font-size:12px; font-weight:700; color:#8395A1; text-transform:uppercase; letter-spacing:.5px; margin-bottom:11px;">Frequently paired</div>'
+        + '<div style="display:flex; flex-direction:column; gap:10px;">'
+        + v.imgSuggest.map(function(p){ return ''
+          + '<div style="background:#fff; border:1px solid #E2E8ED; border-radius:12px; padding:12px; display:flex; align-items:center; justify-content:space-between; gap:8px;">'
+            + '<div style="display:flex; align-items:center; gap:11px; min-width:0;">'
+              + '<span style="width:38px; height:38px; flex:none; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:9px; font-weight:700; color:#fff; background:' + p.accent + ';">' + esc(p.code) + '</span>'
+              + '<div style="min-width:0;"><div style="font-size:13.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">' + esc(p.name) + '</div><div style="font-size:12px; color:#8395A1; font-variant-numeric:tabular-nums;">' + esc(p.price) + '</div></div>'
+            + '</div>'
+            + '<button data-h="' + h(p.add) + '" data-hover="background:#0096D6; color:#fff" style="flex:none; width:30px; height:30px; background:#EAF6FC; color:#0096D6; border:none; border-radius:9px; cursor:pointer; display:flex; align-items:center; justify-content:center;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M12 5v14M5 12h14"/></svg></button>'
+          + '</div>'; }).join('')
+        + '</div>'
+        + '<div data-h="' + h(v.resetImage) + '" style="text-align:center; margin-top:18px; font-size:13px; font-weight:600; color:#0096D6; cursor:pointer;">Try another photo</div>';
+      }
+    }
+
+    html += '</div></div>'; // /drawer body /drawer
+  }
+
+  html += '</div>'; // /root flex
+
+  // ---- commit + wire up ----
+  var root = document.getElementById('app');
+  root.innerHTML = html;
+
+  // click handlers
+  root.querySelectorAll('[data-h]').forEach(function(el){
+    el.addEventListener('click', function(e){ var fn = H[+el.getAttribute('data-h')]; if (fn) fn(e); });
+  });
+
+  // drag-and-drop on dropzone
+  var drop = root.querySelector('[data-drop]');
+  if (drop) {
+    drop.addEventListener('dragover', v.onDragOver);
+    drop.addEventListener('dragleave', v.onDragLeave);
+    drop.addEventListener('drop', v.onDrop);
+  }
+
+  // search input (kept uncontrolled to preserve caret/focus between renders)
+  var qi = root.querySelector('#hp-query');
+  if (qi) {
+    qi.addEventListener('input', v.onQuery);
+    qi.addEventListener('keydown', v.onQueryKey);
+  }
+
+  // chat input (uncontrolled; commits on send / Enter)
+  var ci = root.querySelector('#hp-chat-input');
+  if (ci) {
+    ci.addEventListener('input', v.onChatInput);
+    ci.addEventListener('keydown', v.onChatKey);
+    ci.focus();
+  }
+
+  // style-hover engine: applies hover declarations on enter, restores on leave
+  root.querySelectorAll('[data-hover]').forEach(function(el){
+    var decls = el.getAttribute('data-hover').split(';').map(function(d){ return d.trim(); }).filter(Boolean).map(function(d){
+      var idx = d.indexOf(':'); return { prop: d.slice(0, idx).trim(), val: d.slice(idx + 1).trim() };
+    });
+    el.addEventListener('mouseenter', function(){
+      decls.forEach(function(d){ el.setAttribute('data-prev-' + d.prop, el.style.getPropertyValue(d.prop)); el.style.setProperty(d.prop, d.val); });
+    });
+    el.addEventListener('mouseleave', function(){
+      decls.forEach(function(d){ el.style.setProperty(d.prop, el.getAttribute('data-prev-' + d.prop) || ''); });
+    });
+  });
+}
+
+render();
+</script>
+</body>
+</html>
